@@ -1,0 +1,14 @@
+{
+  "model": "LSTM",
+  "lookback": 96,
+  "horizon": 48,
+  "num_features": 33,
+  "MAE": 4797.7822265625,
+  "RMSE": 6793.2509765625,
+  "MAPE": 2.783198833465576,
+  "R2": 0.5960596799850464,
+  "MASE": NaN,
+  "seasonal_naive_scale": NaN,
+  "epochs_completed": 6,
+  "training_time_seconds": 132.5993344783783
+}

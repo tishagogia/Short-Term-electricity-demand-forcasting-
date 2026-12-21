@@ -1,24 +1,19 @@
-import React from "react";
-import { AlertTriangle, Database, Info } from "lucide-react";
+import type { DataSource } from "@/types/grid";
 
-interface DemoBannerProps {
-  className?: string;
-}
-
-export const DemoBanner: React.FC<DemoBannerProps> = ({ className = "" }) => {
+export default function DemoBanner({
+  source,
+  message,
+}: {
+  source: DataSource;
+  message?: string;
+}) {
+  if (source === "model") {
+    return message ? <p className="mb-5 text-xs text-slate-400">{message}</p> : null;
+  }
   return (
-    <div
-      className={`bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200/80 rounded-xl p-3.5 sm:p-4 text-amber-900 shadow-xs flex items-start gap-3 ${className}`}
-    >
-      <div className="p-1.5 bg-amber-100 rounded-lg text-amber-700 shrink-0 mt-0.5">
-        <Database className="w-4 h-4" />
-      </div>
-      <div className="text-xs sm:text-sm leading-relaxed flex-1">
-        <span className="font-semibold text-amber-950 mr-1.5">
-          Demonstration Environment:
-        </span>
-        All observations, timestamps, and model predictions displayed across GridCast are representative demonstration datasets calibrated to Indian power system diurnal patterns. They are decoupled from the future FastAPI backend and do not reflect real-time NLDC/RLDC telemetry or live model inference.
-      </div>
+    <div className="mb-5 flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-800">
+      <span className="font-bold">i</span>
+      Illustrative sample data. Run src\export_dashboard_data.py to load real results from the trained models.
     </div>
   );
-};
+}

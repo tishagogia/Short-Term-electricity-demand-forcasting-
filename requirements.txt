@@ -1,0 +1,10 @@
+pandas
+numpy
+openpyxl
+requests
+scikit-learn
+xgboost
+matplotlib
+joblib
+shap
+tensorflow

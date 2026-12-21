@@ -1,104 +1,58 @@
-export type ForecastingModel = "XGBoost" | "LSTM" | "Transformer";
+export type ModelId = "xgboost" | "lstm";
+export type DataSource = "model" | "mock";
 
-export type ForecastHorizonHours = 2 | 4 | 6 | 8 | 12;
+export interface Result<T> {
+  data: T;
+  source: DataSource;
+}
 
-export interface DemandObservation {
-  timestamp: string; // ISO string or IST formatted string
-  demandMW: number;
-  actualDemandMW?: number;
-  frequencyHz?: number;
-  isPeak?: boolean;
+export interface DemandPoint {
+  timestamp: string; // "2022-09-30T12:00:00"
+  demand: number; // MW
 }
 
 export interface ForecastPoint {
   timestamp: string;
-  predictedDemandMW: number;
-  lowerConfidenceMW: number;
-  upperConfidenceMW: number;
-  deltaFromBaselineMW: number;
-  deltaPercent: number;
+  predicted: number;
+  lower: number;
+  upper: number;
+  actual?: number | null; // known when we replay the test period
 }
 
-export interface CombinedChartPoint {
-  timestamp: string;
-  displayTime: string;
-  actualDemandMW: number | null;
-  predictedDemandMW: number | null;
-  lowerConfidenceMW: number | null;
-  upperConfidenceMW: number | null;
-  isForecast: boolean;
+export interface ForecastOrigin {
+  origin: string; // forecast origin time
+  history: DemandPoint[]; // previous 24 h (15-min steps)
+  forecast: ForecastPoint[]; // 48 steps = 12 h
 }
 
-export interface ForecastResponse {
-  model: ForecastingModel;
-  horizonHours: number;
-  generatedAt: string;
-  baselineDemandMW: number;
-  peakPredictedMW: number;
-  peakPredictedTimestamp: string;
-  minPredictedMW: number;
-  minPredictedTimestamp: string;
-  expectedTrend: "increasing" | "decreasing" | "stable";
-  netChangeMW: number;
-  netChangePercent: number;
-  forecastPoints: ForecastPoint[];
-  combinedChartData: CombinedChartPoint[];
-  isDemo: boolean;
+export interface ForecastFile {
+  model: ModelId;
+  label: string;
+  intervalNote: string;
+  origins: ForecastOrigin[];
 }
 
-export interface HistoricalFilterOptions {
-  period: "24h" | "7d" | "30d" | "summer_peak" | "monsoon_normal";
-  resolution: "15min" | "1hour";
+export interface HistoryData {
+  hourly: [string, number][]; // [timestamp, demand MW]
 }
 
-export interface HistoricalDemandSummary {
-  periodLabel: string;
-  startDate: string;
-  endDate: string;
-  averageDemandMW: number;
-  peakDemandMW: number;
-  peakTimestamp: string;
-  minDemandMW: number;
-  minTimestamp: string;
-  loadFactorPercent: number;
-  totalRecords: number;
-  observations: DemandObservation[];
+export interface DailyStat {
+  date: string;
+  avg: number;
+  peak: number;
 }
 
-export interface GridOverviewData {
-  latestObservation: {
-    timestamp: string;
-    demandMW: number;
-    frequencyHz: number;
-    status: "Normal" | "Elevated Stress" | "Sub-nominal";
-    operatingReserveMW: number;
-    rateOfChangeMWPerHour: number;
-  };
-  forecastHorizonSummary: {
-    horizonHours: number;
-    peakDemandMW: number;
-    peakTimestamp: string;
-    trend: "increasing" | "decreasing" | "stable";
-    trendDeltaMW: number;
-    trendPercent: number;
-  };
-  recentHistory: DemandObservation[];
-  upcomingForecastSample: ForecastPoint[];
+export interface PeriodStat {
+  period: string;
+  avgLoad: number;
 }
 
-export interface DemandInsight {
-  id: string;
-  category: "peak" | "trough" | "trend" | "ramp";
-  title: string;
-  value: string;
-  timestamp?: string;
-  description: string;
-  operationalNote: string;
-  severity: "info" | "success" | "warning";
-}
-
-export interface RampRatePoint {
-  timeWindow: string;
-  rampRateMWPerHour: number;
-  direction: "Ramping Up" | "Ramping Down" | "Steady";
+export interface ModelMetrics {
+  model: string;
+  mape: number;
+  mae: number;
+  rmse: number;
+  r2: number;
+  mase: number;
+  isModel: boolean; // false = naive benchmark
 }

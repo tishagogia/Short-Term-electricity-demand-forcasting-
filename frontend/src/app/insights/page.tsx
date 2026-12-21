@@ -1,301 +1,171 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  Compass,
-  TrendingUp,
-  TrendingDown,
-  SunMedium,
-  Moon,
-  Zap,
-  Clock,
-  AlertTriangle,
-  CheckCircle2,
-  BarChart2,
-  Info,
-} from "lucide-react";
-import { AppLayout } from "@/components/layout/AppLayout";
-import { KpiCard } from "@/components/common/KpiCard";
-import { ChartCard } from "@/components/common/ChartCard";
-import { DemoBanner } from "@/components/common/DemoBanner";
-import { gridApiService } from "@/services/gridApi";
-import { DemandInsight, RampRatePoint } from "@/types/grid";
-import {
-  ResponsiveContainer,
-  BarChart,
   Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Line,
+  LineChart,
+  ReferenceDot,
+  ResponsiveContainer,
+  Tooltip,
   XAxis,
   YAxis,
-  CartesianGrid,
-  Tooltip,
-  Cell,
-  ReferenceLine,
 } from "recharts";
+import AppLayout from "@/components/layout/AppLayout";
+import ChartCard from "@/components/common/ChartCard";
+import DemoBanner from "@/components/common/DemoBanner";
+import KpiCard from "@/components/common/KpiCard";
+import PageHeader from "@/components/common/PageHeader";
+import { getHistory, getMetrics } from "@/services/gridApi";
+import type { DataSource, HistoryData, ModelMetrics } from "@/types/grid";
+import { fmtK, fmtMW, fmtNum } from "@/utils/format";
+import { hourlyProfile, inRange, periodStats } from "@/utils/stats";
 
-export default function DemandInsightsPage() {
-  const [insightsData, setInsightsData] = useState<{
-    insights: DemandInsight[];
-    rampRatePoints: RampRatePoint[];
-    peakWindow: { start: string; end: string; expectedPeakMW: number };
-    troughWindow: { start: string; end: string; expectedMinMW: number };
-  } | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+const START = "2022-08-01"; // test period
+const hh = (h: number) => `${String(h).padStart(2, "0")}:00`;
+
+const GLOSSARY = [
+  ["MAPE", "Average error as a percentage of demand. 2% means the forecast is typically 2% away from the real value."],
+  ["MAE", "Average error in megawatts. The size of a typical miss."],
+  ["RMSE", "Like MAE, but big misses count extra. Useful for spotting rare large errors."],
+  ["R²", "How much of the ups and downs of demand the forecast captures. 1.0 is perfect, 0 is no better than guessing the average."],
+  ["MASE", "Error compared with the simple guess \"same as this time yesterday\". Below 1 means the model beats that guess."],
+];
+
+export default function InsightsPage() {
+  const [history, setHistory] = useState<HistoryData | null>(null);
+  const [metrics, setMetrics] = useState<ModelMetrics[]>([]);
+  const [source, setSource] = useState<DataSource>("mock");
 
   useEffect(() => {
-    async function loadInsights() {
-      setIsLoading(true);
-      try {
-        const res = await gridApiService.getInsights();
-        setInsightsData(res.data);
-      } finally {
-        setIsLoading(false);
-      }
-    }
-    loadInsights();
+    getHistory().then((r) => {
+      setHistory(r.data);
+      setSource(r.source);
+    });
+    getMetrics().then((r) => setMetrics(r.data));
   }, []);
 
+  const end = history ? history.hourly[history.hourly.length - 1][0].slice(0, 10) : "";
+  const rows = useMemo(() => (history ? inRange(history.hourly, START, end) : []), [history, end]);
+  const prof = useMemo(() => hourlyProfile(rows), [rows]);
+  const periods = useMemo(() => periodStats(rows), [rows]);
+
+  if (!history) return <AppLayout><p className="text-slate-500">Loading...</p></AppLayout>;
+
+  const day = prof.map((v, h) => ({ hour: hh(h), demand: v }));
+  const peakH = prof.indexOf(Math.max(...prof));
+  const minH = prof.indexOf(Math.min(...prof.filter((v) => v > 0)));
+  const swing = prof[peakH] - prof[minH];
+  const topPeriod = [...periods].sort((a, b) => b.avgLoad - a.avgLoad)[0];
+  const lowPeriod = [...periods].sort((a, b) => a.avgLoad - b.avgLoad)[0];
+  const bestR2 = Math.max(...metrics.filter((x) => x.isModel).map((x) => x.r2));
+  const bestOf = (key: "mape" | "mae" | "rmse" | "mase") => {
+    const m = metrics.filter((x) => x.isModel);
+    return m.length ? m.reduce((a, b) => (b[key] < a[key] ? b : a)).model : "";
+  };
+
   return (
-    <AppLayout
-      title="Demand Insights & Ramp Dynamics"
-      subtitle="Operational demand characteristics, peak periods & gradient analytics"
-      latestObservationTimestamp="26 Sep 2026, 13:00 IST"
-    >
-      <DemoBanner />
+    <AppLayout>
+      <PageHeader title="Demand Insights" subtitle="What a typical day looks like, and how accurate the forecasts are" />
+      <DemoBanner source={source} message={`Real data: average day of all-India demand, ${START} to ${end}.`} />
 
-      {/* Top Level Summary Metric Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-        <KpiCard
-          title="Expected Peak Demand"
-          value={insightsData?.peakWindow.expectedPeakMW.toLocaleString() || "224,800"}
-          unit="MW"
-          subtitle="Window: 18:30 - 21:00 IST"
-          icon={Zap}
-          highlight="amber"
-          trend={{
-            direction: "up",
-            label: "Anticipated High",
-            sublabel: "Critical window",
-          }}
-        />
-
-        <KpiCard
-          title="Expected Minimum Demand"
-          value={insightsData?.troughWindow.expectedMinMW.toLocaleString() || "178,500"}
-          unit="MW"
-          subtitle="Window: 13:30 - 15:00 IST"
-          icon={TrendingDown}
-          highlight="emerald"
-          trend={{
-            direction: "down",
-            label: "Baseload Trough",
-            sublabel: "Thermal backdown",
-          }}
-        />
-
-        <KpiCard
-          title="Net Horizon Trajectory"
-          value="+14.2%"
-          unit="Ramp"
-          subtitle="Net +26,380 MW over 12h"
-          icon={TrendingUp}
-          highlight="blue"
-          trend={{
-            direction: "up",
-            label: "Escalating Trend",
-            sublabel: "System ramp active",
-          }}
-        />
-
-        <KpiCard
-          title="Max 1-Hour Ramp Gradient"
-          value="+9,450"
-          unit="MW/hr"
-          subtitle="18:00 - 19:00 IST window"
-          icon={Clock}
-          highlight="amber"
-          badgeText="157 MW/min"
-        />
-      </div>
-
-      {/* High vs Low Demand Operational Windows */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        {/* High Demand Period Card */}
-        <div className="bg-white rounded-xl border border-amber-200/90 p-5 shadow-xs relative overflow-hidden">
-          <div className="absolute top-0 right-0 w-28 h-28 bg-amber-500/5 rounded-bl-full pointer-events-none" />
-          <div className="flex items-center gap-3 pb-3 border-b border-amber-100">
-            <div className="p-2.5 rounded-lg bg-amber-100 text-amber-800">
-              <SunMedium className="w-5 h-5" />
-            </div>
-            <div>
-              <span className="text-xs uppercase font-bold tracking-wider text-amber-700">
-                Peak Demand Period
-              </span>
-              <h3 className="text-lg font-bold text-slate-900">
-                {insightsData?.peakWindow.start} – {insightsData?.peakWindow.end}
-              </h3>
-            </div>
-            <span className="ml-auto text-xs font-mono font-bold bg-amber-50 text-amber-800 border border-amber-200 px-2.5 py-1 rounded-full">
-              ~{insightsData?.peakWindow.expectedPeakMW.toLocaleString()} MW
-            </span>
-          </div>
-
-          <div className="mt-4 space-y-2.5 text-xs text-slate-600 leading-relaxed">
-            <p>
-              System load models consistently project an evening crest in this window. As daylight declines, residual demand on the conventional dispatch fleet accelerates sharply.
-            </p>
-            <div className="p-3 bg-amber-50/70 border border-amber-200/60 rounded-lg text-amber-900 font-medium">
-              <span className="font-semibold text-amber-950 block mb-0.5">
-                Operator Action Required:
-              </span>
-              Ensure inter-regional transmission lines operate within safe thermal limits. Pre-commit rapid-start hydro and open-cycle turbines ahead of the 18:00 IST inflection point.
-            </div>
-          </div>
+      <div className="space-y-5">
+        <div className="grid gap-4 sm:grid-cols-3">
+          <KpiCard label="Busiest hour of a typical day" value={fmtMW(prof[peakH])} tag={hh(peakH)} note="Average demand at that hour" />
+          <KpiCard label="Quietest hour of a typical day" value={fmtMW(prof[minH])} tag={hh(minH)} note="Average demand at that hour" />
+          <KpiCard label="Difference between them" value={`${fmtNum(swing)} MW`} note={`About ${((swing / prof[minH]) * 100).toFixed(0)}% more at the busiest hour`} />
         </div>
 
-        {/* Low Demand Period Card */}
-        <div className="bg-white rounded-xl border border-emerald-200/90 p-5 shadow-xs relative overflow-hidden">
-          <div className="absolute top-0 right-0 w-28 h-28 bg-emerald-500/5 rounded-bl-full pointer-events-none" />
-          <div className="flex items-center gap-3 pb-3 border-b border-emerald-100">
-            <div className="p-2.5 rounded-lg bg-emerald-100 text-emerald-800">
-              <Moon className="w-5 h-5" />
-            </div>
-            <div>
-              <span className="text-xs uppercase font-bold tracking-wider text-emerald-700">
-                Baseload / Low Demand Period
-              </span>
-              <h3 className="text-lg font-bold text-slate-900">
-                {insightsData?.troughWindow.start} – {insightsData?.troughWindow.end}
-              </h3>
-            </div>
-            <span className="ml-auto text-xs font-mono font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-1 rounded-full">
-              ~{insightsData?.troughWindow.expectedMinMW.toLocaleString()} MW
-            </span>
+        <ChartCard title="A typical day" subtitle="Average demand at each hour. Use it to see when the grid is usually busy.">
+          <div className="h-72 w-full">
+            <ResponsiveContainer>
+              <LineChart data={day} margin={{ top: 12, right: 16, bottom: 0, left: 0 }}>
+                <CartesianGrid stroke="#e2e8f0" vertical={false} />
+                <XAxis dataKey="hour" tick={{ fontSize: 11, fill: "#64748b" }} interval={2} />
+                <YAxis tickFormatter={fmtK} tick={{ fontSize: 11, fill: "#64748b" }} width={44} domain={["auto", "auto"]} />
+                <Tooltip formatter={(v) => [`${fmtNum(Number(v))} MW`, "Average demand"]} />
+                <Line type="monotone" dataKey="demand" stroke="#2563eb" strokeWidth={2.5} dot={false} isAnimationActive={false} />
+                <ReferenceDot x={hh(peakH)} y={prof[peakH]} r={6} fill="#ea580c" stroke="#fff" strokeWidth={2} />
+                <ReferenceDot x={hh(minH)} y={prof[minH]} r={6} fill="#0ea5e9" stroke="#fff" strokeWidth={2} />
+              </LineChart>
+            </ResponsiveContainer>
           </div>
+          <p className="mt-2 text-sm text-slate-600">
+            <span className="font-semibold text-orange-600">Orange dot</span>: busiest hour ({hh(peakH)}).{" "}
+            <span className="font-semibold text-sky-600">Blue dot</span>: quietest hour ({hh(minH)}).
+          </p>
+        </ChartCard>
 
-          <div className="mt-4 space-y-2.5 text-xs text-slate-600 leading-relaxed">
-            <p>
-              Demand during the early afternoon remains moderate and steady. System load is well balanced against generation availability.
-            </p>
-            <div className="p-3 bg-emerald-50/70 border border-emerald-200/60 rounded-lg text-emerald-900 font-medium">
-              <span className="font-semibold text-emerald-950 block mb-0.5">
-                Operational Window:
-              </span>
-              Suitable period for scheduling pumped-storage charging and conducting routine transmission switching without impacting security margins.
-            </div>
+        <ChartCard title="Busy and quiet parts of the day" subtitle="Average demand per block. The highest block is in orange. The axis does not start at zero.">
+          <div className="h-72 w-full">
+            <ResponsiveContainer>
+              <BarChart data={periods} margin={{ top: 8, right: 16, bottom: 0, left: 0 }}>
+                <CartesianGrid stroke="#e2e8f0" vertical={false} />
+                <XAxis dataKey="period" tick={{ fontSize: 11, fill: "#64748b" }} />
+                <YAxis tickFormatter={fmtK} tick={{ fontSize: 11, fill: "#64748b" }} width={44} domain={[(min: number) => Math.floor((min - 15000) / 10000) * 10000, "auto"]} />
+                <Tooltip formatter={(v) => [`${fmtNum(Number(v))} MW`, "Average demand"]} />
+                <Bar dataKey="avgLoad" radius={[6, 6, 0, 0]} isAnimationActive={false}>
+                  {periods.map((p) => (
+                    <Cell key={p.period} fill={p.period === topPeriod.period ? "#ea580c" : "#93c5fd"} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
           </div>
-        </div>
-      </div>
+          <p className="mt-2 text-sm text-slate-600">
+            Demand is highest in the {topPeriod.period} block (about {fmtMW(topPeriod.avgLoad)}) and lowest in the {lowPeriod.period} block (about {fmtMW(lowPeriod.avgLoad)}).
+          </p>
+        </ChartCard>
 
-      {/* Hourly Ramp Rate Supporting Chart */}
-      <ChartCard
-        title="Hourly Demand Ramp Rate (MW / hour)"
-        subtitle="Expected rate of change between consecutive hourly intervals. Red bars indicate rapid ramp-up; green bars indicate ramp-down."
-        isLoading={isLoading}
-        legend={
-          <div className="flex items-center gap-4 text-xs">
-            <div className="flex items-center gap-1.5 text-rose-700 font-medium">
-              <span className="w-3 h-3 bg-rose-500 rounded-sm inline-block" />
-              <span>Ramping Up (+MW/h)</span>
+        <ChartCard title="How accurate are the forecasts?" subtitle="Held-out test period (Aug-Sep 2022), all horizons from 15 minutes to 12 hours. Best model value in green.">
+          {metrics.length === 0 ? (
+            <p className="text-sm text-slate-500">Run src\export_dashboard_data.py to load the model metrics.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="px-4 py-2 font-semibold">Forecast</th>
+                    <th className="px-4 py-2 font-semibold">MAPE (%)</th>
+                    <th className="px-4 py-2 font-semibold">MAE (MW)</th>
+                    <th className="px-4 py-2 font-semibold">RMSE (MW)</th>
+                    <th className="px-4 py-2 font-semibold">R²</th>
+                    <th className="px-4 py-2 font-semibold">MASE</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {metrics.map((m) => {
+                    const cell = (key: "mape" | "mae" | "rmse" | "mase", text: string) => (
+                      <td className={`px-4 py-2 ${m.isModel && bestOf(key) === m.model ? "font-bold text-emerald-700" : ""}`}>{text}</td>
+                    );
+                    return (
+                      <tr key={m.model} className={`border-t border-slate-100 ${m.isModel ? "" : "italic text-slate-400"}`}>
+                        <td className="px-4 py-2 font-semibold">{m.isModel ? m.model : `${m.model} (simple guess)`}</td>
+                        {cell("mape", m.mape.toFixed(2))}
+                        {cell("mae", fmtNum(m.mae))}
+                        {cell("rmse", fmtNum(m.rmse))}
+                        <td className={`px-4 py-2 ${m.isModel && m.r2 === bestR2 ? "font-bold text-emerald-700" : ""}`}>{m.r2.toFixed(3)}</td>
+                        {cell("mase", m.mase.toFixed(2))}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-            <div className="flex items-center gap-1.5 text-emerald-700 font-medium">
-              <span className="w-3 h-3 bg-emerald-500 rounded-sm inline-block" />
-              <span>Ramping Down (-MW/h)</span>
-            </div>
-          </div>
-        }
-      >
-        <div className="w-full h-72">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart
-              data={insightsData?.rampRatePoints || []}
-              margin={{ top: 15, right: 20, left: 10, bottom: 25 }}
-            >
-              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#F1F5F9" />
-              <XAxis
-                dataKey="timeWindow"
-                stroke="#64748B"
-                tick={{ fontSize: 10 }}
-                angle={-20}
-                textAnchor="end"
-                height={50}
-              />
-              <YAxis
-                stroke="#64748B"
-                tick={{ fontSize: 11 }}
-                tickFormatter={(v) => `${(v / 1000).toFixed(1)}k`}
-                width={55}
-              />
-              <Tooltip
-                formatter={(val: any) => [
-                  `${Number(val) > 0 ? "+" : ""}${Number(val).toLocaleString()} MW/hour`,
-                  "Ramp Rate",
-                ]}
-                contentStyle={{
-                  backgroundColor: "#0F172A",
-                  borderRadius: "8px",
-                  border: "1px solid #334155",
-                  color: "#F8FAFC",
-                  fontSize: "12px",
-                }}
-              />
-              <ReferenceLine y={0} stroke="#94A3B8" strokeWidth={1.5} />
-              <Bar dataKey="rampRateMWPerHour" radius={[4, 4, 0, 0]}>
-                {(insightsData?.rampRatePoints || []).map((entry, index) => (
-                  <Cell
-                    key={`cell-${index}`}
-                    fill={entry.rampRateMWPerHour >= 0 ? "#F43F5E" : "#10B981"}
-                  />
-                ))}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </ChartCard>
-
-      {/* Operational Analytical Insights List */}
-      <div className="space-y-3.5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-slate-900">
-            Observed Forecast Trend Explanations
-          </h2>
-          <span className="text-xs text-slate-500 font-medium">
-            Demonstration Insights Summary
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {(insightsData?.insights || []).map((item) => (
-            <div
-              key={item.id}
-              className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs flex flex-col justify-between"
-            >
-              <div>
-                <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
-                  <div>
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                      {item.category.toUpperCase()}
-                    </span>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      {item.title}
-                    </h3>
-                  </div>
-                  <span className="font-mono font-bold text-sm text-slate-900 bg-slate-50 px-2.5 py-1 rounded border border-slate-200">
-                    {item.value}
-                  </span>
-                </div>
-
-                <p className="mt-3 text-xs text-slate-600 leading-relaxed">
-                  {item.description}
-                </p>
+          )}
+          <dl className="mt-5 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2">
+            {GLOSSARY.map(([k, v]) => (
+              <div key={k}>
+                <dt className="text-sm font-semibold text-slate-900">{k}</dt>
+                <dd className="text-sm text-slate-600">{v}</dd>
               </div>
-
-              <div className="mt-4 pt-3 border-t border-slate-100 bg-slate-50/60 -mx-5 -mb-5 p-4 rounded-b-xl text-xs text-slate-700">
-                <span className="font-semibold text-slate-900">Operational Note: </span>
-                {item.operationalNote}
-              </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </dl>
+          <p className="mt-3 text-xs text-slate-400">Lower is better, except R². Greyed rows are simple benchmark guesses the models have to beat.</p>
+        </ChartCard>
       </div>
     </AppLayout>
   );

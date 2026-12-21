@@ -1,206 +1,146 @@
 "use client";
 
-import React from "react";
 import {
-  ResponsiveContainer,
+  Area,
+  CartesianGrid,
   ComposedChart,
   Line,
+  ReferenceArea,
+  ReferenceDot,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
   XAxis,
   YAxis,
-  CartesianGrid,
-  Tooltip,
-  ReferenceLine,
-  Area,
 } from "recharts";
-import { CombinedChartPoint } from "@/types/grid";
+import type { DemandPoint, ForecastPoint } from "@/types/grid";
+import { fmtK, fmtNum } from "@/utils/format";
 
-interface ForecastChartProps {
-  data: CombinedChartPoint[];
-  t0Timestamp?: string;
-  horizonHours: number;
-  model: string;
+interface Row {
+  ts: string;
+  actual: number | null;
+  forecast: number | null;
+  band: [number, number] | null;
+  lower: number | null;
+  upper: number | null;
 }
 
-const CustomTooltip = ({ active, payload, label }: any) => {
+interface TipProps {
+  active?: boolean;
+  payload?: { payload: Row }[];
+}
+
+const BLUE = "#2563eb";
+const ORANGE = "#ea580c";
+
+function Tip({ active, payload }: TipProps) {
   if (!active || !payload || !payload.length) return null;
-
-  const point: CombinedChartPoint = payload[0]?.payload;
-  if (!point) return null;
-
+  const r = payload[0].payload;
   return (
-    <div className="bg-slate-900/95 text-white p-3 rounded-lg shadow-xl border border-slate-700 text-xs backdrop-blur-xs min-w-[210px]">
-      <div className="font-semibold text-slate-300 pb-1.5 mb-1.5 border-b border-slate-800 flex items-center justify-between">
-        <span>{point.timestamp}</span>
-        {point.isForecast ? (
-          <span className="text-[10px] bg-blue-500/20 text-blue-300 px-1.5 py-0.5 rounded border border-blue-500/40">
-            Forecast
-          </span>
-        ) : (
-          <span className="text-[10px] bg-slate-700 text-slate-300 px-1.5 py-0.5 rounded">
-            Observed
-          </span>
-        )}
-      </div>
-
-      {point.actualDemandMW !== null && (
-        <div className="flex items-center justify-between py-1 text-slate-200">
-          <span className="flex items-center gap-1.5 text-slate-400">
-            <span className="w-2.5 h-2.5 rounded-full bg-slate-400 inline-block" />
-            Observed Demand:
-          </span>
-          <span className="font-mono font-bold text-white">
-            {point.actualDemandMW.toLocaleString()} MW
-          </span>
-        </div>
+    <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-lg">
+      <p className="mb-1 font-semibold text-slate-900">{r.ts.slice(0, 10)} {r.ts.slice(11, 16)}</p>
+      {r.forecast != null && (
+        <p className="text-orange-600">Forecast: <b>{fmtNum(r.forecast)} MW</b></p>
       )}
-
-      {point.predictedDemandMW !== null && (
-        <div className="flex items-center justify-between py-1 text-blue-200">
-          <span className="flex items-center gap-1.5 text-blue-300">
-            <span className="w-2.5 h-2.5 rounded-full bg-blue-500 inline-block" />
-            Predicted Demand:
-          </span>
-          <span className="font-mono font-bold text-blue-300">
-            {point.predictedDemandMW.toLocaleString()} MW
-          </span>
-        </div>
+      {r.lower != null && r.upper != null && (
+        <p className="text-slate-500">Likely range: {fmtNum(r.lower)} to {fmtNum(r.upper)} MW</p>
       )}
-
-      {point.lowerConfidenceMW !== null && point.upperConfidenceMW !== null && (
-        <div className="mt-1.5 pt-1.5 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between">
-          <span>Confidence Band (95%):</span>
-          <span className="font-mono text-slate-300">
-            {point.lowerConfidenceMW.toLocaleString()} - {point.upperConfidenceMW.toLocaleString()} MW
-          </span>
-        </div>
+      {r.actual != null && (
+        <p className="text-blue-600">Actual: <b>{fmtNum(r.actual)} MW</b></p>
       )}
     </div>
   );
-};
+}
 
-export const ForecastChart: React.FC<ForecastChartProps> = ({
-  data,
-  horizonHours,
-  model,
-}) => {
-  if (!data || data.length === 0) {
-    return (
-      <div className="h-80 flex items-center justify-center text-slate-400 text-sm">
-        No forecast data points to render.
-      </div>
-    );
+export default function ForecastChart({
+  history,
+  forecast,
+  historyHours = 24,
+  height = 340,
+}: {
+  history: DemandPoint[];
+  forecast: ForecastPoint[];
+  historyHours?: number;
+  height?: number;
+}) {
+  const hist = history.slice(-(historyHours * 4 + 1));
+  const rows: Row[] = hist.map((h) => ({
+    ts: h.timestamp,
+    actual: h.demand,
+    forecast: null,
+    band: null,
+    lower: null,
+    upper: null,
+  }));
+  if (rows.length) {
+    // join forecast line and band to the last known value
+    const last = rows[rows.length - 1];
+    last.forecast = last.actual;
+    last.band = last.actual != null ? [last.actual, last.actual] : null;
   }
+  forecast.forEach((f) =>
+    rows.push({
+      ts: f.timestamp,
+      actual: f.actual ?? null,
+      forecast: f.predicted,
+      band: [f.lower, f.upper],
+      lower: f.lower,
+      upper: f.upper,
+    })
+  );
 
-  // Find the boundary index where forecast begins
-  const boundaryIndex = data.findIndex((d) => d.isForecast);
-  const boundaryPoint = boundaryIndex > 0 ? data[boundaryIndex - 1] : null;
-  const boundaryLabel = boundaryPoint?.displayTime || "T₀ (Now)";
-
-  // Compute min and max values for clean Y-axis scaling
-  const allValues = data
-    .flatMap((d) => [
-      d.actualDemandMW,
-      d.predictedDemandMW,
-      d.lowerConfidenceMW,
-      d.upperConfidenceMW,
-    ])
-    .filter((v): v is number => v !== null && typeof v === "number");
-
-  const minVal = Math.min(...allValues, 160000);
-  const maxVal = Math.max(...allValues, 230000);
-  const yDomainMin = Math.floor((minVal - 6000) / 10000) * 10000;
-  const yDomainMax = Math.ceil((maxVal + 6000) / 10000) * 10000;
+  const origin = hist.length ? hist[hist.length - 1].timestamp : undefined;
+  const end = forecast.length ? forecast[forecast.length - 1].timestamp : undefined;
+  const peak = forecast.length ? forecast.reduce((a, b) => (b.predicted > a.predicted ? b : a)) : null;
+  const hasActual = forecast.some((f) => f.actual != null);
+  const hours = Math.round(forecast.length / 4);
 
   return (
-    <div className="w-full h-[380px] select-none">
-      <ResponsiveContainer width="100%" height="100%">
-        <ComposedChart
-          data={data}
-          margin={{ top: 15, right: 25, left: 15, bottom: 25 }}
-        >
-          <defs>
-            <linearGradient id="forecastArea" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="5%" stopColor="#2563EB" stopOpacity={0.18} />
-              <stop offset="95%" stopColor="#2563EB" stopOpacity={0.0} />
-            </linearGradient>
-            <linearGradient id="confidenceBand" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="5%" stopColor="#60A5FA" stopOpacity={0.12} />
-              <stop offset="95%" stopColor="#60A5FA" stopOpacity={0.02} />
-            </linearGradient>
-          </defs>
-
-          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
-
-          <XAxis
-            dataKey="displayTime"
-            stroke="#64748B"
-            tick={{ fontSize: 11 }}
-            tickMargin={10}
-            interval="preserveStartEnd"
-          />
-
-          <YAxis
-            domain={[yDomainMin, yDomainMax]}
-            stroke="#64748B"
-            tick={{ fontSize: 11 }}
-            tickFormatter={(v) => `${(v / 1000).toFixed(0)}k MW`}
-            width={70}
-          />
-
-          <Tooltip content={<CustomTooltip />} />
-
-          {/* Vertical reference line at T0 forecast boundary */}
-          {boundaryPoint && (
-            <ReferenceLine
-              x={boundaryPoint.displayTime}
-              stroke="#D97706"
-              strokeWidth={2}
-              strokeDasharray="4 4"
-              label={{
-                value: "Forecast Boundary (T₀)",
-                position: "insideTopLeft",
-                fill: "#B45309",
-                fontSize: 11,
-                fontWeight: 600,
-              }}
+    <div>
+      <div className="mb-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-600">
+        <span className="flex items-center gap-1.5"><span className="h-0.5 w-5 rounded bg-blue-600" />Demand so far{hasActual ? " / what really happened" : ""}</span>
+        <span className="flex items-center gap-1.5"><span className="h-0.5 w-5 border-t-2 border-dashed border-orange-600" />Forecast</span>
+        <span className="flex items-center gap-1.5"><span className="h-3 w-5 rounded-sm bg-orange-500/20" />Likely range</span>
+      </div>
+      <div className="w-full" style={{ height }}>
+        <ResponsiveContainer>
+          <ComposedChart data={rows} margin={{ top: 16, right: 16, bottom: 0, left: 0 }}>
+            <CartesianGrid stroke="#e2e8f0" vertical={false} />
+            <XAxis
+              dataKey="ts"
+              tickFormatter={(t) => String(t).slice(11, 16)}
+              minTickGap={36}
+              tick={{ fontSize: 11, fill: "#64748b" }}
             />
-          )}
-
-          {/* Confidence interval area */}
-          <Area
-            type="monotone"
-            dataKey="upperConfidenceMW"
-            stroke="transparent"
-            fill="url(#confidenceBand)"
-            connectNulls={false}
-          />
-
-          {/* Historical actual demand line (Strictly ends at T0, null afterwards) */}
-          <Line
-            type="monotone"
-            dataKey="actualDemandMW"
-            name="Observed Actual"
-            stroke="#334155"
-            strokeWidth={2.5}
-            dot={{ r: 2.5, fill: "#334155" }}
-            activeDot={{ r: 5, stroke: "#334155", strokeWidth: 2 }}
-            connectNulls={false}
-          />
-
-          {/* Model predicted demand line (Dashed / Vibrant Blue) */}
-          <Line
-            type="monotone"
-            dataKey="predictedDemandMW"
-            name={`${model} Forecast`}
-            stroke="#2563EB"
-            strokeWidth={2.5}
-            strokeDasharray="5 5"
-            dot={{ r: 3, fill: "#2563EB" }}
-            activeDot={{ r: 6, stroke: "#1D4ED8", strokeWidth: 2 }}
-            connectNulls={false}
-          />
-        </ComposedChart>
-      </ResponsiveContainer>
+            <YAxis
+              tickFormatter={fmtK}
+              tick={{ fontSize: 11, fill: "#64748b" }}
+              width={44}
+              domain={[
+                (min: number) => Math.floor(min / 5000) * 5000 - 5000,
+                (max: number) => Math.ceil(max / 5000) * 5000 + 5000,
+              ]}
+            />
+            <Tooltip content={(p) => <Tip {...(p as unknown as TipProps)} />} />
+            {origin && end && (
+              <ReferenceArea
+                x1={origin}
+                x2={end}
+                fill="#f97316"
+                fillOpacity={0.05}
+                label={{ value: `Next ${hours} h`, position: "insideTop", fontSize: 11, fill: "#c2410c" }}
+              />
+            )}
+            <Area type="monotone" dataKey="band" stroke="none" fill={ORANGE} fillOpacity={0.18} isAnimationActive={false} connectNulls={false} />
+            <Line type="monotone" dataKey="actual" stroke={BLUE} strokeWidth={2.5} dot={false} isAnimationActive={false} connectNulls={false} />
+            <Line type="monotone" dataKey="forecast" stroke={ORANGE} strokeWidth={2.5} strokeDasharray="6 4" dot={false} isAnimationActive={false} connectNulls={false} />
+            {origin && (
+              <ReferenceLine x={origin} stroke="#475569" strokeDasharray="3 3" label={{ value: "Now", position: "top", fontSize: 11, fill: "#334155" }} />
+            )}
+            {peak && <ReferenceDot x={peak.timestamp} y={peak.predicted} r={5} fill={ORANGE} stroke="#fff" strokeWidth={2} />}
+          </ComposedChart>
+        </ResponsiveContainer>
+      </div>
     </div>
   );
-};
+}

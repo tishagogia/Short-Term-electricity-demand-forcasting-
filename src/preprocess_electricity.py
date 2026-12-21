@@ -1,6 +1,8 @@
 import pandas as pd
 from pathlib import Path
 
+MIN_VALID_DEMAND = 100_000   # 5-minute readings below this are sensor dropouts (e.g. 23 May 2022, 3 Jul 2022)
+
 # ---------------------------------------------------------
 # Paths
 # ---------------------------------------------------------
@@ -81,6 +83,19 @@ for file in files:
     data = data.dropna(
         subset=["Time", "NLDC_DEMAND"]
     )
+
+    # Remove sensor dropouts BEFORE resampling. A dropout (reading = 0) that
+    # covers only part of a 15-minute slot would otherwise pull that slot's
+    # average to ~120,000 MW, which looks like real demand.
+    bad = data["NLDC_DEMAND"] < MIN_VALID_DEMAND
+
+    if bad.any():
+        print(
+            f"  Removed {bad.sum()} dropout readings "
+            f"({data.loc[bad, 'Time'].min()} -> {data.loc[bad, 'Time'].max()})"
+        )
+
+    data = data[~bad]
 
     # Sort
     data = data.sort_values("Time")
