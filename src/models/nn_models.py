@@ -1,10 +1,16 @@
-"""
-LSTM and Transformer under the shared contract (docs/input_contract.md, src/features.py).  v6
+r"""
+LSTM and Transformer under the shared contract (docs/input_contract.md, src/features.py).  v7
 
 Run from the repo root:
-    python src\models\nn_models.py --arch lstm --seeds 5          # saves predictions_lstm_v6_test.csv
-    python src\models\nn_models.py --arch transformer --seeds 3   # saves predictions_transformer_v6_test.csv
-    add --quick for a 2-epoch smoke test
+    python src\models\nn_models.py --arch transformer --window 192 --seeds 3   # predictions_transformer_v7_48h_test.csv
+    python src\models\nn_models.py --arch lstm --window 192 --seeds 3          # predictions_lstm_v7_48h_test.csv
+    add --quick for a 2-epoch smoke test.  --window 96 = 24 h, 192 = 48 h (XGBoost's best on validation).
+
+v7 changes vs v6:
+  A. --window N (history length). "Yesterday" is now taken from the right place in a longer window.
+  B. First-hour fix: the last 8 steps (raw level-free values) plus short rolling means (4, 16, 96 steps) go
+     straight into the output head, so the latest 2 h are not only seen through the encoder.
+  C. Smaller encoders and more dropout (Transformer d=32, ff=64, dropout 0.2; LSTM 48/24, dropout 0.3).
 
 Same inputs/samples/split as XGBoost (24 h demand window, weather at origin, calendar of every target time).
 Changes vs v3/v4 (all aimed at the weak first hours and the Jan-Jun -> Aug-Sep shift):
@@ -59,17 +65,17 @@ class BlendBase(layers.Layer):                     # learned per-horizon mix of 
 
 # ------------------------------------------------------------------ model
 def encoder_lstm(x):
-    x = layers.LSTM(64, return_sequences=True)(x); x = layers.Dropout(0.2)(x)
-    x = layers.LSTM(32)(x); return layers.Dropout(0.2)(x)
+    x = layers.LSTM(48, return_sequences=True)(x); x = layers.Dropout(0.3)(x)
+    x = layers.LSTM(24)(x); return layers.Dropout(0.3)(x)
 
 
-def encoder_transformer(x, d=64, heads=4, ff=128, blocks=2):
+def encoder_transformer(x, d=32, heads=4, ff=64, blocks=2, drop=0.2):
     x = AddPositions()(layers.Dense(d)(x))
     for _ in range(blocks):
-        a = layers.MultiHeadAttention(heads, d // heads, dropout=0.1)(x, x)
-        x = layers.LayerNormalization()(x + layers.Dropout(0.1)(a))
+        a = layers.MultiHeadAttention(heads, d // heads, dropout=drop)(x, x)
+        x = layers.LayerNormalization()(x + layers.Dropout(drop)(a))
         f = layers.Dense(d)(layers.Dense(ff, activation="gelu")(x))
-        x = layers.LayerNormalization()(x + layers.Dropout(0.1)(f))
+        x = layers.LayerNormalization()(x + layers.Dropout(drop)(f))
     return layers.Concatenate()([layers.GlobalAveragePooling1D()(x), x[:, -1, :]])
 
 
@@ -78,9 +84,15 @@ def build_model(arch, window, n_wx, n_cal):
     wx = keras.Input((n_wx,), name="weather")                # weather at origin
     cal = keras.Input((HORIZON, n_cal), name="future_cal")   # calendar of each target time
     enc = encoder_lstm(seq) if arch == "lstm" else encoder_transformer(seq)
-    ctx = layers.Dense(64, activation="relu")(layers.Concatenate()([enc, layers.Dense(16, activation="relu")(wx)]))
+    # v7: direct path for the most recent steps (first-hour accuracy) + short rolling means
+    recent = layers.Flatten()(layers.Lambda(lambda t: t[:, -8:, :3], output_shape=(8, 3))(seq))
+    roll = layers.Lambda(lambda t: ops.stack([ops.mean(t[:, -4:, 0], 1), ops.mean(t[:, -16:, 0], 1),
+                                              ops.mean(t[:, -96:, 0], 1)], -1), output_shape=(3,))(seq)
+    near = layers.Dense(32, activation="relu")(layers.Concatenate()([recent, roll]))
+    ctx = layers.Dense(64, activation="relu")(layers.Concatenate()([enc, near, layers.Dense(16, activation="relu")(wx)]))
     ctx = layers.RepeatVector(HORIZON)(ctx)
-    yday = layers.Lambda(lambda t: t[:, :HORIZON, 0], output_shape=(HORIZON,))(seq)      # demand 24 h before each target
+    off = window - 96                              # target t+h minus 96 steps sits at index (window-96)+h-1
+    yday = layers.Lambda(lambda t: t[:, off:off + HORIZON, 0], output_shape=(HORIZON,))(seq)  # demand 24 h before each target
     last = layers.Lambda(lambda t: t[:, -1:, 0], output_shape=(1,))(seq)                 # demand NOW, (batch, 1)
     base = BlendBase()([last, yday])                                                     # (batch, 48)
     gap = layers.Lambda(lambda t: ops.expand_dims(t[0] - t[1], -1), output_shape=(HORIZON, 1))([last, yday])
@@ -98,12 +110,12 @@ def masked_mae(y_true, y_pred):                    # y_true[...,0] = target, y_t
 
 
 # ------------------------------------------------------------------ main
-def main(arch, quick, n_seeds):
-    t0 = time.time(); name = f"{arch}_v6"
+def main(arch, quick, n_seeds, window_len):
+    t0 = time.time(); name = f"{arch}_v7_{window_len * 15 // 60}h"
     out_dir = Path("models") / name; out_dir.mkdir(parents=True, exist_ok=True)
-    ds = build_dataset(); sp = ds["tgt_split"]
+    ds = build_dataset(window=window_len); sp = ds["tgt_split"]
     N, window = ds["X_seq"].shape[:2]
-    raw = ds["X_seq"][..., 0].astype(np.float64)                          # (N, 96) demand in MW
+    raw = ds["X_seq"][..., 0].astype(np.float64)                          # (N, window) demand in MW
     wm = raw.mean(1)                                                      # per-window mean (level)
     tr_win = (sp == TRAIN).any(1)
     sd = float(ds["y"][sp == TRAIN].std())                                # global spread, TRAIN targets only
@@ -158,11 +170,12 @@ def main(arch, quick, n_seeds):
     m = metrics(frame.actual, frame.predicted, scale)
     print(f"TEST pooled, {n_seeds}-seed average:", {k: round(v, 3) for k, v in m.items()})
     pd.DataFrame(rows).to_csv(out_dir / "per_seed_test_metrics.csv", index=False)
-    json.dump({"arch": arch, "seeds": n_seeds, "sd": sd, "dsd": dsd, "ensemble_test": m}, open(out_dir / "config.json", "w"), indent=2)
+    json.dump({"arch": arch, "seeds": n_seeds, "window": window_len, "sd": sd, "dsd": dsd, "ensemble_test": m}, open(out_dir / "config.json", "w"), indent=2)
     print(f"Done in {time.time()-t0:.0f}s")
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--arch", choices=["lstm", "transformer"], required=True)
     ap.add_argument("--quick", action="store_true"); ap.add_argument("--seeds", type=int, default=1)
-    a = ap.parse_args(); main(a.arch, a.quick, a.seeds)
+    ap.add_argument("--window", type=int, default=192)
+    a = ap.parse_args(); main(a.arch, a.quick, a.seeds, a.window)

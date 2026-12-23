@@ -34,3 +34,10 @@ node_modules/
 .next/
 dist/
 build/
+.venv/
+__pycache__/
+*.keras
+results/old/
+models/xgboost_168h/
+models/xgboost_24h/
+models/
