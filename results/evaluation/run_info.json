@@ -1,0 +1,32 @@
+{
+  "models": [
+    "xgboost_48h",
+    "transformer_v7_48h",
+    "lstm_v7_48h"
+  ],
+  "baselines": [
+    "yesterday_plus_offset",
+    "blend",
+    "same_time_yesterday",
+    "persistence"
+  ],
+  "n_pairs": 279960,
+  "n_origins": 5856,
+  "n_test_days": 61,
+  "test_target_range": [
+    "2022-08-01 00:00:00",
+    "2022-09-30 23:45:00"
+  ],
+  "mase_scale": 4443.414971119837,
+  "bootstrap": {
+    "resamples": 5000,
+    "block": "target day",
+    "seed": 0
+  },
+  "day_type_days": {
+    "normal": 49,
+    "holiday": 6,
+    "day after holiday": 6
+  },
+  "holiday_file": "data\\calendar\\india_holidays_2022.csv"
+}

@@ -2,9 +2,11 @@
 
 Run from repo root:  python src/evaluate_presentation.py
 Reads  results/predictions_<model>_test.csv   (shared format from common.save_predictions)
-Writes results/presentation/*.png and *.csv
+Writes results/presentation_v7/*.png and *.csv   (results/presentation/ from the v6 run is kept as it was)
 
 All models AND baselines are scored on the exact same (origin_time, horizon) pairs.
+Baselines come from src/baselines.py and use the full cleaned demand series, so early-August targets
+(whose "yesterday" lies in July) are kept instead of being dropped.
 """
 import sys
 from pathlib import Path
@@ -13,28 +15,24 @@ import matplotlib; matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 sys.path.append("src")
-RES = Path("results"); OUT = RES / "presentation"; OUT.mkdir(parents=True, exist_ok=True)
+import baselines as bl
+from common import load_clean, compute_mase_scale, DEMAND
+
+RES = Path("results"); OUT = RES / "presentation_v7"; OUT.mkdir(parents=True, exist_ok=True)
 MIN_VALID = 100_000
 STEP = pd.Timedelta(minutes=15)
 
 # file/model-column name -> label shown on slides
-MODELS = {"xgboost_24h": "XGBoost", "lstm_v6": "LSTM", "transformer_v6": "Transformer"}
+MODELS = {"xgboost_48h": "XGBoost", "lstm_v7_48h": "LSTM", "transformer_v7_48h": "Transformer"}
 FALLBACK = {}      # no silent fallback to older (pre-fix) prediction files: a missing model is skipped, not substituted
-COLORS = {"XGBoost": "#1f5fbf", "LSTM": "#e07b00", "Transformer": "#2a9d5c",
-          "Naive: same time yesterday": "#8a8a8a", "Naive: last value (persistence)": "#bdbdbd"}
 YDAY, PERS = "Naive: same time yesterday", "Naive: last value (persistence)"
+YOFF = "Naive: yesterday + current offset"
+COLORS = {"XGBoost": "#1f5fbf", "LSTM": "#e07b00", "Transformer": "#2a9d5c",
+          YOFF: "#5a5a5a", YDAY: "#8a8a8a", PERS: "#bdbdbd"}
 
 # ---- MASE scale (seasonal-naive, train only) -------------------------------------------
-try:
-    from common import load_clean, compute_mase_scale, DEMAND
-    SCALE = compute_mase_scale(load_clean()[DEMAND])
-except Exception:
-    pooled_old = RES / "model_comparison_pooled.csv"
-    if pooled_old.exists():                                   # recover scale = MAE / MASE
-        p = pd.read_csv(pooled_old, index_col=0).iloc[0]
-        SCALE = float(p["MAE"] / p["MASE"])
-    else:
-        raise SystemExit("Need common.py + data, or results/model_comparison_pooled.csv, for the MASE scale")
+SERIES = load_clean()[DEMAND]
+SCALE = compute_mase_scale(SERIES)
 print(f"MASE scale = {SCALE:,.1f}")
 
 
@@ -60,11 +58,11 @@ for key, label in MODELS.items():
 assert raw, "no prediction files found"
 
 ref = next(iter(raw.values()))
-act = ref[ref.horizon == 1].set_index("target_time").actual          # demand by timestamp
 base = ref[["origin_time", "target_time", "horizon", "actual"]].copy()
-base[YDAY] = base.target_time.sub(pd.Timedelta(hours=24)).map(act)
-base[PERS] = base.origin_time.map(act)
-base = base[(base.actual >= MIN_VALID)].dropna(subset=[YDAY, PERS])
+base[YDAY] = bl.same_time_yesterday(SERIES, base.origin_time, base.target_time)
+base[PERS] = bl.persistence(SERIES, base.origin_time, base.target_time)
+base[YOFF] = bl.yesterday_plus_offset(SERIES, base.origin_time, base.target_time)
+base = base[(base.actual >= MIN_VALID)].dropna(subset=[YDAY, PERS, YOFF])
 
 keys = ["origin_time", "horizon"]
 common = base[keys]
@@ -78,8 +76,9 @@ for label, d in raw.items():
 b = common.merge(base, on=keys).sort_values(["horizon", "origin_time"]).reset_index(drop=True)
 for label, d in frames.items():
     assert np.allclose(d.actual, b.actual, atol=0.5), f"{label}: actuals not aligned"
-frames[YDAY] = b.assign(predicted=b[YDAY]); frames[PERS] = b.assign(predicted=b[PERS])
-order = [m for m in MODELS.values() if m in frames] + [YDAY, PERS]
+for nb in (YOFF, YDAY, PERS):
+    frames[nb] = b.assign(predicted=b[nb])
+order = [m for m in MODELS.values() if m in frames] + [YOFF, YDAY, PERS]
 
 # ---- tables ------------------------------------------------------------------------------
 pooled = pd.DataFrame({m: metrics(frames[m].actual, frames[m].predicted) for m in order}).T
